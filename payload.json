@@ -1,0 +1,1 @@
+{"v": 1, "alg": "AES-256-GCM", "kdf": "PBKDF2-SHA256", "iters": 350000, "salt_b64": "qIGO583XSIDZfiultnAYsA==", "iv_b64": "wdnPcMxmKqU7E6t4", "compression": "gzip", "payload_file": "payload.enc"}

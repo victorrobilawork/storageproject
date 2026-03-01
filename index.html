@@ -1,0 +1,112 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Unlock</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; }
+    input { width: 100%; padding: 12px; font-size: 16px; margin: 10px 0; }
+    button { padding: 10px 14px; font-size: 16px; cursor: pointer; }
+    .err { color: #b00020; white-space: pre-wrap; }
+    .hint { color: #555; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Enter passphrase</h1>
+  <p class="hint">This is client-side decryption on a static site. Use a long passphrase.</p>
+
+  <input id="pw" type="password" placeholder="Passphrase" />
+  <button id="go">Unlock</button>
+  <div id="status" class="hint"></div>
+  <div id="err" class="err"></div>
+
+<script>
+const META_URL = "./payload.json";
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+// Gzip inflate in-browser (tiny implementation via native DecompressionStream)
+async function gunzip(u8) {
+  if (!("DecompressionStream" in window)) {
+    throw new Error("Browser does not support DecompressionStream (gzip). Try Chrome/Edge/Firefox recent.");
+  }
+  const ds = new DecompressionStream("gzip");
+  const blob = new Blob([u8]);
+  const stream = blob.stream().pipeThrough(ds);
+  const resp = new Response(stream);
+  const ab = await resp.arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function deriveKeyPBKDF2(passphrase, salt, iters) {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: iters },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+}
+
+async function unlock() {
+  const pw = document.getElementById("pw").value;
+  const status = document.getElementById("status");
+  const err = document.getElementById("err");
+  err.textContent = "";
+  status.textContent = "Fetching payload metadata...";
+
+  const meta = await (await fetch(META_URL, {cache:"no-store"})).json();
+  status.textContent = "Fetching encrypted payload...";
+
+  const encBytes = new Uint8Array(await (await fetch("./" + meta.payload_file, {cache:"no-store"})).arrayBuffer());
+
+  status.textContent = "Deriving key...";
+  const salt = b64ToBytes(meta.salt_b64);
+  const iv = b64ToBytes(meta.iv_b64);
+  const key = await deriveKeyPBKDF2(pw, salt, meta.iters);
+
+  status.textContent = "Decrypting...";
+  let decryptedCompressed;
+  try {
+    const pt = await crypto.subtle.decrypt({name:"AES-GCM", iv}, key, encBytes);
+    decryptedCompressed = new Uint8Array(pt);
+  } catch (e) {
+    throw new Error("Wrong passphrase (or corrupted payload).");
+  }
+
+  status.textContent = "Decompressing...";
+  const decompressed = (meta.compression === "gzip") ? await gunzip(decryptedCompressed) : decryptedCompressed;
+
+  status.textContent = "Rendering...";
+  const html = new TextDecoder("utf-8").decode(decompressed);
+
+  // Render decrypted HTML as the whole document
+  document.open();
+  document.write(html);
+  document.close();
+}
+
+document.getElementById("go").addEventListener("click", async () => {
+  try { await unlock(); }
+  catch(e) { document.getElementById("err").textContent = String(e.message || e); }
+});
+document.getElementById("pw").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("go").click();
+});
+</script>
+</body>
+</html>
